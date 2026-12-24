@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from uuid import uuid4
 from pymongo import MongoClient
 
 try:
-    client = MongoClient("mongodb://127.0.0.1:27017/")
+    mongo_url = os.getenv("MONGODB_URL", "mongodb://127.0.0.1:27017/")
+    client = MongoClient(mongo_url)
     db = client["knowlearn"]
     content_collection = db["fastapi_content"]
     quizzes_collection = db["fastapi_quizzes"]
