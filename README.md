@@ -33,7 +33,7 @@ The project operates on a robust three-tier architecture:
 | Cloud Storage | Cloudinary |
 | AI Processing Service | Python + FastAPI |
 | Speech-to-text / ALD | AssemblyAI Universal transcription model |
-| Translation, Summaries, Chat | OpenAI gpt-4o-mini & GPT-5.6-Luna (via LangChain) |
+| Translation, Summaries, Chat | OpenAI gpt-4o-mini, gpt-4o & gpt-5.6-luna (via LangChain) |
 | Text-to-Speech (TTS) | Sarvam AI / Web Speech API |
 | Embeddings & Vector Storage | Google Generative AI Embeddings + FAISS (Local Disk Persistence) |
 | Payments | Razorpay |
