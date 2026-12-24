@@ -49,29 +49,6 @@ async function deleteAccount(req, res, next) {
   } catch (error) { return next(error); }
 }
 
-async function purchasePlan(req, res, next) {
-  try {
-    const { planName } = req.body;
-    if (!["Free", "Basic", "Pro", "Premium"].includes(planName)) return res.status(400).json({ message: "Invalid plan name." });
-    
-    const user = await User.findById(req.userId);
-    if (!user) return res.status(404).json({ message: "User not found." });
-    
-    if (!user.purchasedPlans.includes(planName)) {
-      user.purchasedPlans.push(planName);
-    }
-    user.activePlan = planName;
-    if (planName === "Pro" || planName === "Premium") {
-      user.isPro = true;
-    }
-    await user.save();
-    
-    const resetUser = await ensureUploadsReset(user);
-    await delCache(`user:profile:${req.userId}`);
-    return res.json({ message: `Successfully upgraded to ${planName} Plan!`, user: { id: resetUser.id, name: resetUser.name, email: resetUser.email, avatarInitials: resetUser.avatarInitials, avatarBase64: resetUser.avatarBase64, isPro: resetUser.isPro, activePlan: resetUser.activePlan, purchasedPlans: resetUser.purchasedPlans, uploadsToday: resetUser.uploadsToday, rewardsPoints: resetUser.rewardsPoints } });
-  } catch (error) { return next(error); }
-}
-
 async function switchPlan(req, res, next) {
   try {
     const { planName } = req.body;
@@ -84,6 +61,7 @@ async function switchPlan(req, res, next) {
     }
     
     user.activePlan = planName;
+    user.isPro = (planName === "Pro" || planName === "Premium");
     await user.save();
     
     const resetUser = await ensureUploadsReset(user);
@@ -92,4 +70,4 @@ async function switchPlan(req, res, next) {
   } catch (error) { return next(error); }
 }
 
-module.exports = { updateProfile, updatePassword, deleteAccount, purchasePlan, switchPlan };
+module.exports = { updateProfile, updatePassword, deleteAccount, switchPlan };

@@ -1,10 +1,21 @@
+const crypto = require("crypto");
 const nodemailer = require("nodemailer");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const { JWT_EXPIRES_IN } = require("../const");
 const { ensureUploadsReset } = require("../utils/resetHelper");
-const { getCache, setCache } = require("../utils/redis");
+const { getCache, setCache, delCache } = require("../utils/redis");
+
+function escapeHtml(text) {
+  if (!text) return "";
+  return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
 
 function publicUser(user) {
   return { id: user.id, name: user.name, email: user.email, avatarInitials: user.avatarInitials, avatarBase64: user.avatarBase64, isPro: user.isPro, activePlan: user.activePlan, purchasedPlans: user.purchasedPlans, uploadsToday: user.uploadsToday, docUploadsToday: user.docUploadsToday, rewardsPoints: user.rewardsPoints };
@@ -16,21 +27,30 @@ function signToken(user) {
 
 async function sendOtp(req, res, next) {
   try {
-    const { name, email, password } = req.body;
-    if (!name || !email || !password || password.length < 8) {
-      return res.status(400).json({ message: "Name, email, and an 8-character password are required." });
+    const { name, email } = req.body;
+    if (!name || !email) {
+      return res.status(400).json({ message: "Name and email are required." });
     }
     const normalizedEmail = email.toLowerCase().trim();
     if (await User.exists({ email: normalizedEmail })) {
       return res.status(409).json({ message: "An account with this email already exists." });
     }
 
-    // Generate 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // Rate-limiting cooldown per email (60 seconds)
+    const cooldownKey = `otp:cooldown:${normalizedEmail}`;
+    const inCooldown = await getCache(cooldownKey);
+    if (inCooldown) {
+      return res.status(429).json({ message: "Please wait 60 seconds before requesting another code." });
+    }
+
+    // Cryptographically secure 6-digit OTP
+    const otp = crypto.randomInt(100000, 1000000).toString();
     
     // Save to Redis (60 seconds TTL)
     const cacheKey = `otp:${normalizedEmail}`;
     await setCache(cacheKey, otp, 60);
+    await setCache(cooldownKey, "active", 60);
+    await delCache(`otp:attempts:${normalizedEmail}`);
 
     // Send email via Nodemailer
     const transporter = nodemailer.createTransport({
@@ -41,6 +61,7 @@ async function sendOtp(req, res, next) {
       }
     });
 
+    const safeName = escapeHtml(name.trim());
     const mailOptions = {
       from: `"KnowLearn" <${process.env.EMAIL_USER}>`,
       to: normalizedEmail,
@@ -51,7 +72,7 @@ async function sendOtp(req, res, next) {
             <h1 style="color: #0f172a; margin: 0; font-size: 24px;">Verify Your Email</h1>
           </div>
           <p style="color: #334155; font-size: 16px; line-height: 1.6; margin-bottom: 20px;">
-            Hi <strong>${name}</strong>,<br><br>
+            Hi <strong>${safeName}</strong>,<br><br>
             You are almost ready to start using KnowLearn. Please enter the verification code below on the sign-up page to complete your registration.
           </p>
           <div style="background-color: #f1f5f9; padding: 20px; border-radius: 8px; text-align: center; margin: 25px 0;">
@@ -90,21 +111,30 @@ async function register(req, res, next) {
 
     const normalizedEmail = email.toLowerCase().trim();
     
-    // Verify OTP
+    // Verify OTP with attempt lockout
     const cacheKey = `otp:${normalizedEmail}`;
+    const attemptsKey = `otp:attempts:${normalizedEmail}`;
+    const attempts = (await getCache(attemptsKey)) || 0;
+
+    if (attempts >= 5) {
+      await delCache(cacheKey);
+      return res.status(429).json({ message: "Too many invalid attempts. Please request a new OTP." });
+    }
+
     const cachedOtp = await getCache(cacheKey);
     
     if (!cachedOtp) {
       return res.status(400).json({ message: "OTP expired. Please resend." });
     }
     if (cachedOtp !== otp) {
+      await setCache(attemptsKey, attempts + 1, 60);
       return res.status(400).json({ message: "Invalid OTP. Please try again." });
     }
 
     if (await User.exists({ email: normalizedEmail })) return res.status(409).json({ message: "An account with this email already exists." });
     
-    const { delCache } = require("../utils/redis");
     await delCache(cacheKey);
+    await delCache(attemptsKey);
 
     const avatarInitials = name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
     const user = await User.create({ name: name.trim(), email: normalizedEmail, passwordHash: await bcrypt.hash(password, 12), avatarInitials });
@@ -120,6 +150,8 @@ async function register(req, res, next) {
         }
       });
       
+      const safeName = escapeHtml(name.trim());
+      const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
       const welcomeOptions = {
         from: `"KnowLearn" <${process.env.EMAIL_USER}>`,
         to: normalizedEmail,
@@ -128,7 +160,7 @@ async function register(req, res, next) {
           <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 550px; margin: 0 auto; background-color: #ffffff; padding: 35px; border-radius: 12px; border: 1px solid #e2e8f0;">
             <h1 style="color: #0f172a; font-size: 26px; text-align: center; margin-bottom: 20px;">Welcome to KnowLearn!</h1>
             <p style="color: #334155; font-size: 16px; line-height: 1.6;">
-              Hi <strong>${name}</strong>,<br><br>
+              Hi <strong>${safeName}</strong>,<br><br>
               Your account has been successfully created. We are happy to have you on board! KnowLearn is designed to turn your lectures and videos into actionable, deeply understandable learning material.
             </p>
             
@@ -142,7 +174,7 @@ async function register(req, res, next) {
             </div>
 
             <div style="text-align: center; margin: 35px 0;">
-              <a href="http://localhost:5173/app" style="background-color: #2563eb; color: #ffffff; padding: 14px 28px; text-decoration: none; font-size: 16px; font-weight: bold; border-radius: 6px; display: inline-block;">Go to Dashboard</a>
+              <a href="${clientUrl}/app" style="background-color: #2563eb; color: #ffffff; padding: 14px 28px; text-decoration: none; font-size: 16px; font-weight: bold; border-radius: 6px; display: inline-block;">Go to Dashboard</a>
             </div>
             
             <p style="color: #64748b; font-size: 14px; text-align: center; border-top: 1px solid #e2e8f0; padding-top: 20px;">
@@ -152,7 +184,6 @@ async function register(req, res, next) {
         `
       };
       
-      // Send without awaiting to avoid blocking the user login
       transporter.sendMail(welcomeOptions).catch(err => console.error("Welcome Email Error:", err));
     } catch (emailErr) {
       console.error("Welcome Email setup error:", emailErr);

@@ -1,5 +1,6 @@
 const cors = require("cors");
 const express = require("express");
+const { securityHeaders, globalLimiter } = require("./middlewares/security.middleware");
 
 const authRoutes = require("./routes/auth.routes");
 const userRoutes = require("./routes/user.routes");
@@ -9,8 +10,10 @@ const workspaceRoutes = require("./routes/workspace.routes");
 
 const app = express();
 
+app.use(securityHeaders);
 app.use(cors({ origin: process.env.CLIENT_URL || "http://localhost:5173" }));
 app.use(express.json({ limit: "2mb" }));
+app.use("/api/", globalLimiter);
 
 const path = require("path");
 

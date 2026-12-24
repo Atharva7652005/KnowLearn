@@ -62,10 +62,14 @@ async function enforceGenerationLimitAndGetConfig(userId, content, feature) {
 
 async function fastApi(path, options) {
   try {
+    const headers = {
+      ...(options.headers || {}),
+      "X-Internal-Secret": process.env.INTERNAL_SERVICE_SECRET || "knowlearn_internal_secret_default"
+    };
     const response = await axios({
       url: `${FASTAPI_URL}${path}`,
       method: options.method || "GET",
-      headers: options.headers || {},
+      headers,
       data: options.body
     });
     return response.data;
@@ -177,6 +181,11 @@ async function createTranscript(req, res, next) {
         sendProgress(jobId, "error", "Missing file or URL.", 100);
         return res.status(400).json({ message: "Upload a file or provide a YouTube URL." });
       }
+      const YOUTUBE_REGEX = /^https?:\/\/(www\.)?(youtube\.com\/(watch\?v=|shorts\/|embed\/)|youtu\.be\/)[\w-]{11}/i;
+      if (!YOUTUBE_REGEX.test(youtubeUrl.trim())) {
+        sendProgress(jobId, "error", "Invalid YouTube URL format.", 100);
+        return res.status(400).json({ message: "Please provide a valid YouTube watch, shorts, or embed URL." });
+      }
       title = requestedTitle?.trim() || "YouTube lesson";
       language = inputLanguage;
       sendProgress(jobId, "uploading", "Fetching YouTube video and generating AI transcript...", 40);
@@ -232,11 +241,19 @@ async function listContent(req, res, next) {
 
 async function getContent(req, res, next) {
   try {
-    const cacheKey = `content:detail:${req.params.contentId}`;
+    const cacheKey = `user:${req.userId}:content:${req.params.contentId}`;
     const cachedContent = await getCache(cacheKey);
     if (cachedContent) return res.json({ content: cachedContent });
 
-    const content = await LearningContent.findOne({ _id: req.params.contentId, user: req.userId });
+    let content = await LearningContent.findOne({ _id: req.params.contentId, user: req.userId });
+    if (!content) {
+      // Check if content is shared in a workspace where the user is a member
+      const item = await LearningContent.findById(req.params.contentId);
+      if (item && item.workspaceId) {
+        const workspace = await Workspace.findOne({ _id: item.workspaceId, members: req.userId });
+        if (workspace) content = item;
+      }
+    }
     if (!content) return res.status(404).json({ message: "Learning material not found." });
     const result = toClientContent(content);
     await setCache(cacheKey, result, 86400); // 24 hours
@@ -252,7 +269,7 @@ async function summary(req, res, next) {
     const result = await fastApi("/summary", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content_id: content.fastApiContentId, model: config.model }) });
     content.summary = result.summary;
     await content.save();
-      await delCache(`content:detail:${req.params.contentId}`);
+    await delCache(`user:${req.userId}:content:${req.params.contentId}`);
     return res.json({ summary: result.summary });
   } catch (error) { return next(error); }
 }
@@ -278,7 +295,7 @@ async function chat(req, res, next) {
     if (result.answer) {
       content.chatHistory.push({ role: "assistant", text: result.answer, source: result.retrieved_context?.[0] });
       await content.save();
-      await delCache(`content:detail:${req.params.contentId}`);
+      await delCache(`user:${req.userId}:content:${req.params.contentId}`);
     }
     
     return res.json(result);
@@ -319,7 +336,7 @@ async function quiz(req, res, next) {
     });
     content.quiz = { quizId: result.quiz_id, questions: result.questions };
     await content.save();
-      await delCache(`content:detail:${req.params.contentId}`);
+    await delCache(`user:${req.userId}:content:${req.params.contentId}`);
     return res.json(result);
   } catch (error) { return next(error); }
 }
@@ -332,7 +349,7 @@ async function notes(req, res, next) {
     const result = await fastApi("/notes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content_id: content.fastApiContentId, model: config.model }) });
     content.notes = result.notes;
     await content.save();
-      await delCache(`content:detail:${req.params.contentId}`);
+    await delCache(`user:${req.userId}:content:${req.params.contentId}`);
     return res.json({ notes: result.notes });
   } catch (error) { return next(error); }
 }
@@ -345,7 +362,7 @@ async function flashcards(req, res, next) {
     const result = await fastApi("/flashcards", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content_id: content.fastApiContentId, count: config.count, model: config.model }) });
     content.flashcards = result.flashcards;
     await content.save();
-      await delCache(`content:detail:${req.params.contentId}`);
+    await delCache(`user:${req.userId}:content:${req.params.contentId}`);
     return res.json({ flashcards: result.flashcards });
   } catch (error) { return next(error); }
 }
@@ -354,18 +371,30 @@ async function evaluate(req, res, next) {
     try {
       const content = await LearningContent.findById(req.params.contentId);
       if (!content) return res.status(404).json({ message: "Content not found" });
+
+      // Verify user owns content OR is a member of the content's workspace
+      const isOwner = content.user.toString() === req.userId.toString();
+      let hasAccess = isOwner;
+      if (!hasAccess && content.workspaceId) {
+        hasAccess = await Workspace.exists({ _id: content.workspaceId, members: req.userId });
+      }
+      if (!hasAccess) return res.status(403).json({ message: "You do not have permission to access this quiz." });
+
       if (!content.quiz?.quizId) return res.status(400).json({ message: "Generate a quiz before submitting answers." });
       const result = await fastApi("/evaluate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ quiz_id: content.quiz.quizId, answers: req.body.answers }) });
       
-      // Only save to document if owner (to prevent overwriting shared workspace content)
-      if (content.user.toString() === req.userId.toString()) {
+      // Only award points on the first evaluation of this specific quiz to prevent points farming
+      const isFirstQuizCompletion = !content.latestAnalysis || content.latestAnalysis.quiz_id !== content.quiz?.quizId;
+      if (isFirstQuizCompletion) {
+        await User.findByIdAndUpdate(req.userId, { $inc: { rewardsPoints: 50 } });
+      }
+
+      // Save to document if owner (to prevent overwriting shared workspace content)
+      if (isOwner) {
           content.latestAnalysis = result;
           await content.save();
-          await delCache(`content:detail:${req.params.contentId}`);
+          await delCache(`user:${req.userId}:content:${req.params.contentId}`);
       }
-      
-      // Award points
-      await User.findByIdAndUpdate(req.userId, { $inc: { rewardsPoints: 50 } });
       
       return res.json(result);
     } catch (error) { return next(error); }
@@ -377,7 +406,7 @@ async function deleteContent(req, res, next) {
     const content = await LearningContent.findOneAndDelete({ _id: contentId, user: req.userId });
     if (!content) return res.status(404).json({ message: "Content not found." });
     await delCache(`user:content:list:${req.userId}`);
-    await delCache(`content:detail:${contentId}`);
+    await delCache(`user:${req.userId}:content:${contentId}`);
     return res.json({ message: "Content deleted successfully." });
   } catch (error) { return next(error); }
 }
@@ -433,7 +462,7 @@ async function translateContent(req, res, next) {
     if (!content.translations) content.translations = new Map();
     content.translations.set(targetLanguage, result.translation);
     await content.save();
-      await delCache(`content:detail:${req.params.contentId}`);
+    await delCache(`user:${req.userId}:content:${req.params.contentId}`);
 
     return res.json({ translation: result.translation });
   } catch (error) {
@@ -550,60 +579,67 @@ async function translateDocument(req, res, next) {
     
     // Call FastAPI
     const response = await axios.post(`${FASTAPI_URL}/document/translate`, formData, {
-      headers: formData.getHeaders(),
+      headers: {
+        ...formData.getHeaders(),
+        "X-Internal-Secret": process.env.INTERNAL_SERVICE_SECRET || "knowlearn_internal_secret_default"
+      },
       responseType: 'stream',
       timeout: 120000 // 2 minutes for translation
     });
     
+    const os = require("os");
     const path = require("path");
-    const fileName = `Translated_${Date.now()}_${req.file.originalname}`;
-    const publicDir = path.join(__dirname, "..", "public", "documents");
-    const filePath = path.join(publicDir, fileName);
+    const ext = path.extname(req.file.originalname).toLowerCase();
+    const base = path.basename(req.file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, "_");
+    const fileName = `Translated_${Date.now()}_${base}${ext}`;
+    const filePath = path.join(os.tmpdir(), fileName);
     
-    const writer = fs.createWriteStream(filePath);
-    response.data.pipe(writer);
-    
-    await new Promise((resolve, reject) => {
-      writer.on('finish', resolve);
-      writer.on('error', reject);
-    });
-    
-    fs.unlink(req.file.path, () => {});
-    
-    docUploads.count += 1;
-    user.docUploadsToday = docUploads;
-    user.markModified('docUploadsToday');
-    await user.save();
-    await delCache(`user:profile:${req.userId}`);
-    
-    // Upload to Cloudinary
-    const cloudinaryResult = await cloudinary.uploader.upload(filePath, {
-      resource_type: "raw",
-      folder: "translated_documents",
-      public_id: fileName
-    });
-    
-    // Delete local file immediately
-    fs.unlink(filePath, () => {});
-    
-    // Save to History/Recents as LearningContent
-    const newContent = new LearningContent({
-      user: req.userId,
-      fastApiContentId: `doc_${Date.now()}`,
-      sourceType: "document",
-      sourceUrl: cloudinaryResult.secure_url,
-      title: "Translated Document",
-      transcript: "Document Translation",
-      workspaceId: req.body.workspaceId || undefined,
-    });
-    await newContent.save();
-    await delCache(`user:content:list:${req.userId}`);
-    
-    return res.json({
-      message: "Document translated successfully",
-      documentUrl: cloudinaryResult.secure_url,
-      fileName
-    });
+    try {
+      const writer = fs.createWriteStream(filePath);
+      response.data.pipe(writer);
+      
+      await new Promise((resolve, reject) => {
+        writer.on('finish', resolve);
+        writer.on('error', reject);
+      });
+      
+      fs.unlink(req.file.path, () => {});
+      
+      docUploads.count += 1;
+      user.docUploadsToday = docUploads;
+      user.markModified('docUploadsToday');
+      await user.save();
+      await delCache(`user:profile:${req.userId}`);
+      
+      // Upload to Cloudinary
+      const cloudinaryResult = await cloudinary.uploader.upload(filePath, {
+        resource_type: "raw",
+        folder: "translated_documents",
+        public_id: fileName
+      });
+      
+      // Save to History/Recents as LearningContent
+      const newContent = new LearningContent({
+        user: req.userId,
+        fastApiContentId: `doc_${Date.now()}`,
+        sourceType: "document",
+        sourceUrl: cloudinaryResult.secure_url,
+        title: "Translated Document",
+        transcript: "Document Translation",
+        workspaceId: req.body.workspaceId || undefined,
+      });
+      await newContent.save();
+      await delCache(`user:content:list:${req.userId}`);
+      
+      return res.json({
+        message: "Document translated successfully",
+        documentUrl: cloudinaryResult.secure_url,
+        fileName
+      });
+    } finally {
+      // Ensure staging file is always cleaned up
+      fs.unlink(filePath, () => {});
+    }
   } catch (error) {
     if (req.file) fs.unlink(req.file.path, () => {});
     if (error.response && error.response.status === 415) {
@@ -717,10 +753,16 @@ const shareContent = async (req, res) => {
     const content = await LearningContent.findOne({ _id: req.params.contentId, user: req.userId });
     if (!content) return res.status(404).json({ message: "Content not found" });
     
-    content.workspaceId = workspaceId;
+    if (workspaceId) {
+      const workspace = await Workspace.findOne({ _id: workspaceId, members: req.userId });
+      if (!workspace) return res.status(403).json({ message: "You do not have access to this workspace." });
+    }
+    
+    content.workspaceId = workspaceId || undefined;
     await content.save();
     
     await delCache(`user:content:list:${req.userId}`);
+    await delCache(`user:${req.userId}:content:${req.params.contentId}`);
     
     res.json({ message: "Content shared successfully", content });
   } catch (err) {

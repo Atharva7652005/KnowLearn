@@ -1,9 +1,16 @@
+const crypto = require("crypto");
 const Workspace = require("../models/Workspace");
 const LearningContent = require("../models/LearningContent");
 
-// Helper to generate 4-char code
+// Helper to generate 4-char code using cryptographic randomness
 const generateInviteCode = () => {
-    return Math.random().toString(36).substring(2, 6).toUpperCase();
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const bytes = crypto.randomBytes(4);
+    let code = "";
+    for (let i = 0; i < 4; i++) {
+        code += chars[bytes[i] % chars.length];
+    }
+    return code;
 };
 
 exports.createWorkspace = async (req, res, next) => {
@@ -41,7 +48,8 @@ exports.joinWorkspace = async (req, res, next) => {
         const workspace = await Workspace.findOne({ inviteCode: inviteCode.toUpperCase() });
         if (!workspace) return res.status(404).json({ message: "Workspace not found." });
 
-        if (workspace.members.includes(req.userId)) {
+        const isMember = workspace.members.some(id => id.toString() === req.userId.toString());
+        if (isMember) {
             return res.status(400).json({ message: "You are already a member." });
         }
 
@@ -73,7 +81,8 @@ exports.getWorkspaceContent = async (req, res, next) => {
         const workspace = await Workspace.findById(workspaceId).populate("ownerId", "name email");
         
         if (!workspace) return res.status(404).json({ message: "Workspace not found." });
-        if (!workspace.members.includes(req.userId)) {
+        const hasAccess = workspace.members.some(id => id.toString() === req.userId.toString());
+        if (!hasAccess) {
             return res.status(403).json({ message: "Access denied." });
         }
 

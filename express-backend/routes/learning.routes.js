@@ -4,11 +4,18 @@ const controller = require("../controllers/learning.controller");
 const { requireAuth } = require("../middlewares/auth.middleware");
 
 const os = require("os");
+const path = require("path");
+
+function sanitizeFilename(originalName) {
+  const ext = path.extname(originalName).toLowerCase();
+  const base = path.basename(originalName, ext).replace(/[^a-zA-Z0-9_-]/g, "_");
+  return `${Date.now()}-${base}${ext}`;
+}
 
 const upload = multer({
   storage: multer.diskStorage({
     destination: os.tmpdir(),
-    filename: (_req, file, cb) => cb(null, `${Date.now()}-${file.originalname}`)
+    filename: (_req, file, cb) => cb(null, sanitizeFilename(file.originalname))
   }),
   limits: { fileSize: 200 * 1024 * 1024 },
   fileFilter: (_req, file, callback) => {
@@ -20,7 +27,7 @@ const upload = multer({
 const docUpload = multer({
   storage: multer.diskStorage({
     destination: os.tmpdir(),
-    filename: (_req, file, cb) => cb(null, `${Date.now()}-${file.originalname}`)
+    filename: (_req, file, cb) => cb(null, sanitizeFilename(file.originalname))
   }),
   limits: { fileSize: 50 * 1024 * 1024 },
   fileFilter: (_req, file, callback) => {
