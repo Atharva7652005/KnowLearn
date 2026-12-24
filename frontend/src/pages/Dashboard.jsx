@@ -536,12 +536,12 @@ export default function Dashboard({
 
               ) : content.length ? (
 
-                content.slice(0, 5).map((item) => (
+                content.slice(0, 5).map((item, index) => (
 
                   <button
-                    key={item.id}
+                    key={item.id || item._id || index}
                     className={`recent-item flex items-center gap-4 p-4 rounded-2xl ${recentHoverClass} transition-colors text-left group`}
-                    onClick={() => open(item.id)}
+                    onClick={() => open(item.id || item._id)}
                   >
 
                     <div

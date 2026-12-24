@@ -312,8 +312,8 @@ export default function Profile({ session, content = [], onUserUpdate, onNotice,
               </div>
               <div style={{ display: 'flex', flexDirection: 'column' }}>
                 {filteredContent.length === 0 && <p style={{ padding: '32px', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '.9rem' }}>No history items found.</p>}
-                {filteredContent.map(item => (
-                  <div key={item.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 24px', borderBottom: '1px solid var(--border-color)', transition: 'background .2s' }} onMouseEnter={(e) => e.currentTarget.style.background = 'var(--bg-main)'} onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}>
+                {filteredContent.map((item, index) => (
+                  <div key={item.id || item._id || index} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 24px', borderBottom: '1px solid var(--border-color)', transition: 'background .2s' }} onMouseEnter={(e) => e.currentTarget.style.background = 'var(--bg-main)'} onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}>
                     <div style={{ cursor: 'pointer', flex: 1, marginRight: '16px' }} onClick={() => openLesson(item.id)}>
                       <strong style={{ display: 'block', fontSize: '.95rem', color: 'var(--text-primary)', marginBottom: '4px' }}>{item.title}</strong>
                       <span style={{ fontSize: '.8rem', color: 'var(--text-secondary)' }}>{new Date(item.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
@@ -371,5 +371,6 @@ export default function Profile({ session, content = [], onUserUpdate, onNotice,
     </div>
   );
 }
+
 
 

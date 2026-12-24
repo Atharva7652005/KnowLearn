@@ -65,11 +65,14 @@ export default function Sidebar({ page, setPage, session, logout, content, open 
         <div className="sidebar-section mt-8 mb-4">
           {!isCollapsed && <p className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-3 px-2">Recents</p>}
           <div className="nav-list flex flex-col gap-1">
-            {content?.slice(0, 5).map((item) => (
-              <button key={item.id} className={`nav-subitem flex items-center ${isCollapsed ? 'justify-center' : 'gap-3 px-3'} py-3 rounded-lg transition-colors hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] text-sm w-full text-left`} onClick={() => open(item.id)} title={item.title}>
-                <Play size={14} className="shrink-0" /> {!isCollapsed && <span className="truncate">{item.title}</span>}
-              </button>
-            ))}
+            {content?.slice(0, 5).map((item, index) => {
+              const itemId = item.id || item._id || `recent-${index}`;
+              return (
+                <button key={itemId} className={`nav-subitem flex items-center ${isCollapsed ? 'justify-center' : 'gap-3 px-3'} py-3 rounded-lg transition-colors hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] text-sm w-full text-left`} onClick={() => open(item.id || item._id)} title={item.title}>
+                  <Play size={14} className="shrink-0" /> {!isCollapsed && <span className="truncate">{item.title}</span>}
+                </button>
+              );
+            })}
             {(!content || content.length === 0) && !isCollapsed && (
               <span className="text-sm text-[var(--text-muted)] px-3 py-2 whitespace-nowrap">No recent lessons</span>
             )}

@@ -546,6 +546,11 @@ function RagChat({ current, token, onNotice, saveContent, isWorkspace, isOwner }
   const [question, setQuestion] = useState("");
   const [sending, setSending] = useState(false);
   const messagesEndRef = useRef(null);
+  const messagesRef = useRef(messages);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -560,18 +565,19 @@ function RagChat({ current, token, onNotice, saveContent, isWorkspace, isOwner }
     const text = question.trim();
     if (!text || sending) return;
     setQuestion(""); 
-    setMessages((items) => [...items, { role: "user", text }]); 
+    const userMessage = { role: "user", text };
+    setMessages((items) => [...items, userMessage]); 
     setSending(true);
     try {
       const contentId = current.id || current._id;
       const result = await api(`/learning/content/${contentId}/chat`, { token, method: "POST", body: { question: text } });
       const cleanAnswer = result.answer.replace(/[*#]/g, '').replace(/--/g, '');
-      
-      setMessages((items) => {
-        const newMessages = [...items, { role: "assistant", text: cleanAnswer, source: result.retrieved_context?.[0] }];
-        if (saveContent) saveContent({ ...current, chatHistory: newMessages });
-        return newMessages;
-      });
+      const assistantMessage = { role: "assistant", text: cleanAnswer, source: result.retrieved_context?.[0] };
+      const nextMessages = [...messagesRef.current, assistantMessage];
+      setMessages(nextMessages);
+      if (saveContent) {
+        saveContent({ ...current, chatHistory: nextMessages });
+      }
     } catch (error) { onNotice(error.message); } finally { setSending(false); }
   }
 

@@ -18,6 +18,7 @@ import LearnChat from "./pages/LearnChat";
 import PlanPricing from "./pages/PlanPricing";
 import DocumentPreview from "./pages/DocumentPreview";
 import Sidebar from "./components/Sidebar";
+import ProcessingOverlay from "./components/ProcessingOverlay";
 import { Info, X, MessageCircle } from "lucide-react";
 
 function MainApp() {
@@ -67,31 +68,71 @@ function MainApp() {
     event.preventDefault(); 
     const form = new FormData(event.currentTarget); 
     const youtubeUrl = form.get("youtubeUrl")?.trim();
-    if (!form.get("file")?.name && !youtubeUrl) return setNotice("Choose an audio/video file or provide a YouTube URL.");
+    const file = form.get("file");
+    const hasFile = Boolean(file?.name);
+    if (!hasFile && !youtubeUrl) return setNotice("Choose an audio/video file or provide a YouTube URL.");
     
     setLoading(true); 
     const jobId = Date.now().toString() + Math.floor(Math.random() * 1000);
-    setUploadProgress({ status: "starting", message: "Connecting to server...", percent: 0 });
+    const mediaTitle = form.get("title")?.trim() || (hasFile ? file.name : (youtubeUrl ? "YouTube Video" : "Media Content"));
+
+    setUploadProgress({
+      jobId,
+      isYoutube: !hasFile && Boolean(youtubeUrl),
+      title: mediaTitle,
+      status: "starting",
+      serverPercent: 5,
+      serverMessage: "Preparing upload...",
+      isComplete: false,
+      error: null
+    });
     
-    const eventSource = new EventSource(`${API_URL}/learning/progress/${jobId}`);
-    eventSource.onmessage = (e) => {
-      try {
-        const data = JSON.parse(e.data);
-        setUploadProgress(data);
-        if (data.status === "error" || data.percent >= 100) eventSource.close();
-      } catch (err) {}
-    };
+    let eventSource = null;
+    try {
+      eventSource = new EventSource(`${API_URL}/learning/progress/${jobId}`);
+      eventSource.onmessage = (e) => {
+        try {
+          const data = JSON.parse(e.data);
+          setUploadProgress((prev) => {
+            if (!prev) return null;
+            return {
+              ...prev,
+              status: data.status || prev.status,
+              serverPercent: typeof data.percent === "number" ? Math.max(prev.serverPercent || 0, data.percent) : prev.serverPercent,
+              serverMessage: data.message || prev.serverMessage
+            };
+          });
+          if (data.status === "error" || data.percent >= 100) {
+            eventSource?.close();
+          }
+        } catch {}
+      };
+      eventSource.onerror = () => {
+        try { eventSource?.close(); } catch {}
+      };
+    } catch {}
 
     try {
-      const body = form.get("file")?.name ? form : { youtubeUrl, title: form.get("title") };
+      const body = hasFile ? form : { youtubeUrl, title: form.get("title") };
       const result = await api(`/learning/transcript?jobId=${jobId}`, { token, method: "POST", body }); 
-      saveContent(result.content); api("/auth/me", { token }).then((res) => setSession((old) => ({ ...old, user: res.user }))); setPage("Lesson"); setNotice("Learning material is ready. Generate a summary or ask your first question.");
+      
+      // Signal completion to accelerate progress bar smoothly to 100%
+      setUploadProgress((prev) => (prev ? { ...prev, isComplete: true, serverPercent: 100 } : null));
+      
+      // Brief pause to allow user to see 100% and success state
+      await new Promise((resolve) => setTimeout(resolve, 750));
+
+      saveContent(result.content); 
+      api("/auth/me", { token }).then((res) => setSession((old) => ({ ...old, user: res.user }))); 
+      setPage("Lesson"); 
+      setNotice("Learning material is ready. Generate a summary or ask your first question.");
+      setUploadProgress(null);
     } catch (err) { 
       setNotice(err.message); 
+      setUploadProgress((prev) => (prev ? { ...prev, error: err.message || "Failed to process content." } : null));
     } finally { 
       setLoading(false); 
-      setUploadProgress(null);
-      eventSource.close();
+      try { eventSource?.close(); } catch {}
     }
   }
   
@@ -165,22 +206,10 @@ function MainApp() {
         )}
         
         {uploadProgress && (
-          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[200] flex items-center justify-center p-4 animate-in fade-in duration-300">
-            <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl p-8 max-w-md w-full border border-slate-100 dark:border-slate-700 relative overflow-hidden">
-              <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-2">Processing Video</h3>
-              <p className="text-slate-500 dark:text-slate-400 mb-6">{uploadProgress.message || "Working..."}</p>
-              
-              <div className="w-full bg-slate-100 dark:bg-slate-700 rounded-full h-3 mb-2 overflow-hidden">
-                <div className="bg-gradient-to-r from-blue-500 to-purple-500 h-3 rounded-full transition-all duration-500 ease-out relative" style={{ width: `${uploadProgress.percent || 0}%` }}>
-                  <div className="absolute inset-0 bg-white/20 animate-pulse"></div>
-                </div>
-              </div>
-              <div className="flex justify-between text-xs font-semibold text-slate-400">
-                <span>{uploadProgress.percent || 0}%</span>
-                <span>Please wait...</span>
-              </div>
-            </div>
-          </div>
+          <ProcessingOverlay
+            uploadProgress={uploadProgress}
+            onClose={() => setUploadProgress(null)}
+          />
         )}
         
                 {page === "Workspaces" && <Workspaces onSelectWorkspace={(id) => { setSelectedWorkspaceId(id); setPage("WorkspaceDashboard"); }} />}
