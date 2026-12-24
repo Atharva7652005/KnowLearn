@@ -2,6 +2,7 @@ const Razorpay = require("razorpay");
 const crypto = require("crypto");
 const Transaction = require("../models/Transaction");
 const User = require("../models/User");
+const { delCache } = require("../utils/redis");
 
 const PLAN_PRICES = {
   Basic: 149,
@@ -61,26 +62,55 @@ async function verifyPayment(req, res, next) {
   try {
     const { razorpay_payment_id, razorpay_order_id, razorpay_signature } = req.body;
 
-    // Verify signature
+    if (!razorpay_payment_id || !razorpay_order_id || !razorpay_signature) {
+      return res.status(400).json({ message: "Missing payment verification parameters." });
+    }
+
+    // Verify signature with timing-safe comparison
     const shasum = crypto.createHmac("sha256", process.env.RAZORPAY_KEY_SECRET);
     shasum.update(`${razorpay_order_id}|${razorpay_payment_id}`);
     const digest = shasum.digest("hex");
 
-    if (digest !== razorpay_signature) {
+    const expected = Buffer.from(digest, "utf8");
+    const actual = Buffer.from(razorpay_signature, "utf8");
+    if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
       return res.status(400).json({ message: "Transaction is not authentic." });
     }
 
-    // Update Transaction status
+    // Find Transaction record
     const transaction = await Transaction.findOne({ razorpayOrderId: razorpay_order_id });
     if (!transaction) {
       return res.status(404).json({ message: "Transaction record not found." });
+    }
+
+    // Verify ownership of the transaction
+    if (transaction.user.toString() !== req.userId.toString()) {
+      return res.status(403).json({ message: "Transaction does not belong to the authenticated user." });
+    }
+
+    // Idempotency: check if already completed
+    if (transaction.status === "Success") {
+      const existingUser = await User.findById(transaction.user);
+      return res.json({
+        message: "Payment already verified",
+        user: {
+          id: existingUser._id,
+          name: existingUser.name,
+          email: existingUser.email,
+          activePlan: existingUser.activePlan,
+          purchasedPlans: existingUser.purchasedPlans,
+          isPro: existingUser.isPro,
+          lastLogin: existingUser.lastLogin,
+          createdAt: existingUser.createdAt,
+        }
+      });
     }
 
     transaction.razorpayPaymentId = razorpay_payment_id;
     transaction.status = "Success";
     await transaction.save();
 
-    // Update User Plan
+    // Update User Plan and isPro status
     const user = await User.findById(transaction.user);
     if (!user) {
       return res.status(404).json({ message: "User not found." });
@@ -90,7 +120,11 @@ async function verifyPayment(req, res, next) {
     if (!user.purchasedPlans.includes(transaction.planName)) {
       user.purchasedPlans.push(transaction.planName);
     }
+    if (transaction.planName === "Pro" || transaction.planName === "Premium") {
+      user.isPro = true;
+    }
     await user.save();
+    await delCache(`user:profile:${user._id}`);
 
     // Clean user for response
     const safeUser = {
@@ -99,6 +133,7 @@ async function verifyPayment(req, res, next) {
       email: user.email,
       activePlan: user.activePlan,
       purchasedPlans: user.purchasedPlans,
+      isPro: user.isPro,
       lastLogin: user.lastLogin,
       createdAt: user.createdAt,
     };

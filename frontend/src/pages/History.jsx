@@ -19,10 +19,10 @@ export default function History({ content, open }) {
       </div>
       
       <div className="history-card-grid">
-        {content.length ? content.map((item) => (
+        {content.length ? content.map((item, index) => (
           <button 
-            key={item.id} 
-            onClick={() => open(item.id)}
+            key={item.id || item._id || index} 
+            onClick={() => open(item.id || item._id)}
             className="history-card"
           >
             <div className="history-art overflow-hidden relative">
